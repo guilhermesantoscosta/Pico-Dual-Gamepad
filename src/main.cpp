@@ -35,7 +35,11 @@
 #include "Adafruit_TinyUSB.h"
 #include "hid_desc.hpp"
 
+#ifdef PICO_DEFAULT_LED_PIN
 #define LED_PIN PICO_DEFAULT_LED_PIN
+#else
+#define LED_PIN 25   // LED onboard do Raspberry Pi Pico (GP25)
+#endif
 
 #define DEBOUNCE_MS 8ul
 #define PICO_GPIO_MASK 0x1C7FFFFF
