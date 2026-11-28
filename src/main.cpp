@@ -23,8 +23,9 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  *
+ * Modificação: cada gamepad agora é uma interface HID USB separada
+ * (sem Report IDs), para evitar conflitos em emuladores.
  */
-
 
 #define LED_ENABLED // Comment to disable the LED
 #define WAKE_ENABLED // Comment to disable waking from sleep
@@ -42,8 +43,10 @@
 #define AIRCR_Register (*((volatile uint32_t*)(PPB_BASE + 0x0ED0C)))
 #define REBOOT AIRCR_Register = 0x5FA0004;
 
-
-Adafruit_USBD_HID usb_hid(desc_hid_report, sizeof(desc_hid_report), HID_ITF_PROTOCOL_NONE, 1, false);
+// Duas interfaces HID independentes, cada uma com o mesmo descritor
+// (sem Report ID). Argumentos: descritor, tamanho, protocolo, intervalo(ms), endpoint OUT
+Adafruit_USBD_HID usb_hid_A(desc_hid_report, sizeof(desc_hid_report), HID_ITF_PROTOCOL_NONE, 1, false);
+Adafruit_USBD_HID usb_hid_B(desc_hid_report, sizeof(desc_hid_report), HID_ITF_PROTOCOL_NONE, 1, false);
 
 #ifdef RA_LAYOUT
 
@@ -106,20 +109,26 @@ bool sendB = false;
 
 void setup()
 {
-    Serial.end();
-    TinyUSBDevice.setID(0x16c0, 0x05e1);
-    TinyUSBDevice.setProductDescriptor("Pico Dual Gamepad");
+	Serial.end();
+	TinyUSBDevice.setID(0x16c0, 0x05e1);
+	TinyUSBDevice.setProductDescriptor("Pico Dual Gamepad");
+
 	gpio_init_mask(PICO_GPIO_MASK);
 	gpio_set_dir_masked(PICO_GPIO_MASK, GPIO_IN);
 
 	// Enable pull-up resistors on all inputs
-  	for (int i = 0; i <= 28; i++)
-	  if (PICO_GPIO_MASK & (1ul << i)) gpio_pull_up(i);
+	for (int i = 0; i <= 28; i++)
+		if (PICO_GPIO_MASK & (1ul << i)) gpio_pull_up(i);
 
-    gpio_init(LED_PIN);
-    gpio_set_dir(LED_PIN, GPIO_OUT);
+	gpio_init(LED_PIN);
+	gpio_set_dir(LED_PIN, GPIO_OUT);
 
-	usb_hid.begin();
+	// Nome de cada interface; ambas precisam ser iniciadas antes da enumeração
+	usb_hid_A.setStringDescriptor("Pico Gamepad P1");
+	usb_hid_B.setStringDescriptor("Pico Gamepad P2");
+	usb_hid_A.begin();
+	usb_hid_B.begin();
+
 	while( !TinyUSBDevice.mounted() ) sleep_ms(1);
 
 	// Set initial states
@@ -128,7 +137,7 @@ void setup()
 		timersA[i] = time_us_64() / 1000;
 		statesA[i] = false;
 	}
-    for ( uint16_t i = 0; i < PLAYER_B_SIZE; i++ )
+	for ( uint16_t i = 0; i < PLAYER_B_SIZE; i++ )
 	{
 		timersB[i] = time_us_64() / 1000;
 		statesB[i] = false;
@@ -137,85 +146,84 @@ void setup()
 
 void loop()
 {
-    // Get all GPIO and invers since we're using pull-ups
-    gpio_now = ~gpio_get_all();
-    gpio_now &= PICO_GPIO_MASK;
-    time_now = time_us_64() / 1000;
+	// Get all GPIO and invers since we're using pull-ups
+	gpio_now = ~gpio_get_all();
+	gpio_now &= PICO_GPIO_MASK;
+	time_now = time_us_64() / 1000;
 
 #ifdef LED_ENABLED
-    if (gpio_now) gpio_put(LED_PIN, true);
-    else gpio_put(LED_PIN, false);
+	if (gpio_now) gpio_put(LED_PIN, true);
+	else gpio_put(LED_PIN, false);
 #endif
 
 #ifdef WAKE_ENABLED
-		if (TinyUSBDevice.suspended() && gpio_now)
-		{
-			// Wake up the host if it's in suspended state
-			// and REMOTE_WAKEUP feature is enabled by the host
-			TinyUSBDevice.remoteWakeup();
+	if (TinyUSBDevice.suspended() && gpio_now)
+	{
+		// Wake up the host if it's in suspended state
+		// and REMOTE_WAKEUP feature is enabled by the host
+		TinyUSBDevice.remoteWakeup();
 
-			// Reboot Pico while host is resuming from sleep
-			// to prevent Pico locking up
-			REBOOT;
-			exit(0);
-		}
+		// Reboot Pico while host is resuming from sleep
+		// to prevent Pico locking up
+		REBOOT;
+		exit(0);
+	}
 #endif
 
-    for (int i = 0; i < PLAYER_A_SIZE; i++)
-    {
-        if (time_now - timersA[i] > DEBOUNCE_MS)
-        {
-            uint32_t state = (gpio_now & (1ul << playerA_gpio[i])) ? 1 : 0;
-            if (state != statesA[i])
-            {
-                statesA[i] = state;
-                timersA[i] = time_now;
-                sendA = true;
-            }
-        }
-    }
+	for (int i = 0; i < PLAYER_A_SIZE; i++)
+	{
+		if (time_now - timersA[i] > DEBOUNCE_MS)
+		{
+			uint32_t state = (gpio_now & (1ul << playerA_gpio[i])) ? 1 : 0;
+			if (state != statesA[i])
+			{
+				statesA[i] = state;
+				timersA[i] = time_now;
+				sendA = true;
+			}
+		}
+	}
 
-    for (int i = 0; i < PLAYER_B_SIZE; i++)
-    {
-        if (time_now - timersB[i] > DEBOUNCE_MS)
-        {
-            uint32_t state = (gpio_now & (1ul << playerB_gpio[i])) ? 1 : 0;
-            if (state != statesB[i])
-            {
-                statesB[i] = state;
-                timersB[i] = time_now;
-                sendB = true;
-            }
-        }
-    }
+	for (int i = 0; i < PLAYER_B_SIZE; i++)
+	{
+		if (time_now - timersB[i] > DEBOUNCE_MS)
+		{
+			uint32_t state = (gpio_now & (1ul << playerB_gpio[i])) ? 1 : 0;
+			if (state != statesB[i])
+			{
+				statesB[i] = state;
+				timersB[i] = time_now;
+				sendB = true;
+			}
+		}
+	}
 
-    if (sendA)
-    {
-        gamepadA.x = statesA[3] - statesA[2];
-        gamepadA.y = statesA[1] - statesA[0];
+	// Cada interface tem seu próprio endpoint: não bloqueia uma esperando a outra.
+	// Se a interface não estiver pronta, a flag permanece e tenta no próximo ciclo.
+	if (sendA && usb_hid_A.ready())
+	{
+		gamepadA.x = (int8_t)statesA[3] - (int8_t)statesA[2];
+		gamepadA.y = (int8_t)statesA[1] - (int8_t)statesA[0];
 
-        gamepadA.buttons = 0ul;
+		gamepadA.buttons = 0;
+		for (int i = 4; i < PLAYER_A_SIZE; i++)
+			gamepadA.buttons |= (uint16_t)(statesA[i] << (i - 4));
 
-        for (int i = 4; i < PLAYER_A_SIZE; i++)
-            gamepadA.buttons |= (statesA[i] << i-4);
+		// Report ID 0: o descritor não usa Report ID
+		usb_hid_A.sendReport(0, &gamepadA, sizeof(gamepadA));
+		sendA = false;
+	}
 
-        while(!usb_hid.ready());
-        usb_hid.sendReport(RID_GAMEPAD_A, &gamepadA, sizeof(gamepadA));
-        sendA = false;
-    }
+	if (sendB && usb_hid_B.ready())
+	{
+		gamepadB.x = (int8_t)statesB[3] - (int8_t)statesB[2];
+		gamepadB.y = (int8_t)statesB[1] - (int8_t)statesB[0];
 
-    if (sendB)
-    {
-        gamepadB.x = statesB[3] - statesB[2];
-        gamepadB.y = statesB[1] - statesB[0];
+		gamepadB.buttons = 0;
+		for (int i = 4; i < PLAYER_B_SIZE; i++)
+			gamepadB.buttons |= (uint16_t)(statesB[i] << (i - 4));
 
-        gamepadB.buttons = 0ul;
-
-        for (int i = 4; i < PLAYER_B_SIZE; i++)
-            gamepadB.buttons |= (statesB[i] << i-4);
-
-        while(!usb_hid.ready());
-        usb_hid.sendReport(RID_GAMEPAD_B, &gamepadB, sizeof(gamepadB));
-        sendB = false;
-    }
+		usb_hid_B.sendReport(0, &gamepadB, sizeof(gamepadB));
+		sendB = false;
+	}
 }
